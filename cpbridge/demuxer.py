@@ -119,20 +119,219 @@ def detect_codec_from_nalus(nalus: List[bytes]) -> Optional[str]:
     return None
 
 
-class DHAVDemuxer:
-    """Incremental parser for DHAV/CPAV streams, with raw Annex-B fallback."""
+DEFAULT_MAX_ANNEXB_BUFFER = 8 * 1024 * 1024  # 8 MiB hard cap
 
-    def __init__(self) -> None:
+
+def _find_start_code(buf: bytes | bytearray, start: int = 0) -> Tuple[int, int]:
+    """Return ``(offset, length)`` of the next Annex-B start code, or ``(-1, 0)``."""
+    n = len(buf)
+    i = start
+    while i < n - 2:
+        if buf[i] == 0 and buf[i + 1] == 0:
+            if buf[i + 2] == 1:
+                return i, 3
+            if i + 3 < n and buf[i + 2] == 0 and buf[i + 3] == 1:
+                return i, 4
+        i += 1
+    return -1, 0
+
+
+def _strip_epb_prefix(data: bytes, max_bytes: int = 8) -> bytes:
+    """Remove H.264/H.265 emulation prevention bytes (00 00 03 -> 00 00) from a short prefix."""
+    out = bytearray()
+    zeros = 0
+    for b in data:
+        if zeros >= 2 and b == 3:
+            zeros = 0
+            continue
+        out.append(b)
+        zeros = zeros + 1 if b == 0 else 0
+        if len(out) >= max_bytes:
+            break
+    return bytes(out)
+
+
+def _read_ue_bit0(data: bytes) -> Optional[int]:
+    """Read an unsigned Exp-Golomb code ``ue(v)`` starting at bit 0 of ``data``."""
+    if not data:
+        return None
+    leading_zeros = 0
+    bit_pos = 0
+    total_bits = len(data) * 8
+    while bit_pos < total_bits:
+        byte_val = data[bit_pos >> 3]
+        bit = (byte_val >> (7 - (bit_pos & 7))) & 1
+        bit_pos += 1
+        if bit == 0:
+            leading_zeros += 1
+            if leading_zeros > 31:
+                return None
+        else:
+            break
+    else:
+        return None
+    if leading_zeros == 0:
+        return 0
+    if bit_pos + leading_zeros > total_bits:
+        return None
+    val = 0
+    for _ in range(leading_zeros):
+        byte_val = data[bit_pos >> 3]
+        val = (val << 1) | ((byte_val >> (7 - (bit_pos & 7))) & 1)
+        bit_pos += 1
+    return (1 << leading_zeros) - 1 + val
+
+
+def _is_first_slice_h264(nalu: bytes) -> bool:
+    """Return True if an H.264 VCL slice NAL has ``first_mb_in_slice == 0``."""
+    if len(nalu) < 2:
+        return False
+    rbsp = _strip_epb_prefix(nalu[1:10], max_bytes=6)
+    first_mb = _read_ue_bit0(rbsp)
+    return first_mb == 0
+
+
+def _is_first_slice_hevc(nalu: bytes) -> bool:
+    """Return True if an HEVC VCL slice NAL has ``first_slice_segment_in_pic_flag == 1``."""
+    return len(nalu) >= 3 and (nalu[2] & 0x80) != 0
+
+
+class DHAVDemuxer:
+    """Incremental parser for DHAV/CPAV streams, with a persistent Annex-B AU fallback."""
+
+    def __init__(self, max_buffer_bytes: int = DEFAULT_MAX_ANNEXB_BUFFER) -> None:
         self._buf = bytearray()
+        self._max_buffer_bytes = max(65536, int(max_buffer_bytes))
         self.codec: Optional[str] = None
         self.width: Optional[int] = None
         self.height: Optional[int] = None
         self.fps: Optional[int] = None
         self._raw_annexb_mode = False
+        self._pending_nalus: List[bytes] = []
+        self._au_nalus: List[bytes] = []
+        self._au_bytes: int = 0
+        self._au_has_vcl: bool = False
+        self._au_is_keyframe: bool = False
         self._last_video_ms16: Optional[int] = None
         self._video_ts_ms: int = 1
         self._last_audio_ms16: Optional[int] = None
         self._audio_ts_ms: int = 1
+
+    def _emit_au(self) -> Optional[DemuxedFrame]:
+        if not self._au_nalus:
+            return None
+        payload = b"".join(b"\x00\x00\x00\x01" + n for n in self._au_nalus)
+        is_key = self._au_is_keyframe
+        self._au_nalus.clear()
+        self._au_bytes = 0
+        self._au_has_vcl = False
+        self._au_is_keyframe = False
+        return DemuxedFrame(
+            media_type="video",
+            codec=self.codec,
+            is_keyframe=is_key,
+            payload=payload,
+        )
+
+    def _append_to_au(self, nalu: bytes, *, is_vcl: bool = False, is_keyframe: bool = False) -> Optional[DemuxedFrame]:
+        dropped: Optional[DemuxedFrame] = None
+        if self._au_bytes + len(nalu) + 4 > self._max_buffer_bytes:
+            # Hard cap: drop stale incomplete AU rather than growing memory without bound.
+            self._au_nalus.clear()
+            self._au_bytes = 0
+            self._au_has_vcl = False
+            self._au_is_keyframe = False
+        self._au_nalus.append(nalu)
+        self._au_bytes += len(nalu) + 4
+        if is_vcl:
+            self._au_has_vcl = True
+        if is_keyframe:
+            self._au_is_keyframe = True
+        return dropped
+
+    def _handle_annexb_nalu(self, nalu: bytes) -> Optional[DemuxedFrame]:
+        if not nalu:
+            return None
+        if not self.codec:
+            self._pending_nalus.append(nalu)
+            detected = detect_codec_from_nalus(self._pending_nalus)
+            if not detected:
+                if sum(len(n) for n in self._pending_nalus) > self._max_buffer_bytes:
+                    self._pending_nalus.clear()
+                return None
+            self.codec = detected
+            pending = self._pending_nalus
+            self._pending_nalus = []
+            emitted: Optional[DemuxedFrame] = None
+            for pn in pending:
+                res = self._handle_annexb_nalu(pn)
+                if res is not None:
+                    emitted = res
+            return emitted
+
+        emitted = None
+        if self.codec == "h264":
+            ntype = nalu[0] & 0x1F
+            is_aud = ntype == 9
+            is_prefix = ntype in (6, 7, 8, 13, 15)
+            is_vcl = ntype in (1, 2, 3, 4, 5)
+            is_key = ntype == 5
+            is_new_pic = is_vcl and _is_first_slice_h264(nalu)
+        else:  # hevc
+            ntype = (nalu[0] >> 1) & 0x3F
+            is_aud = ntype == 35
+            is_prefix = ntype in (32, 33, 34, 39)
+            is_vcl = 0 <= ntype <= 31
+            is_key = ntype in (19, 20, 21)
+            is_new_pic = is_vcl and _is_first_slice_hevc(nalu)
+
+        if self._au_has_vcl and (is_aud or is_prefix or is_new_pic):
+            emitted = self._emit_au()
+
+        self._append_to_au(nalu, is_vcl=is_vcl, is_keyframe=is_key)
+        return emitted
+
+    def _feed_annexb(self) -> Iterator[DemuxedFrame]:
+        """Extract only complete NAL units delimited by start codes and emit complete AUs."""
+        while True:
+            sc_pos, sc_len = _find_start_code(self._buf, 0)
+            if sc_pos < 0:
+                # Preserve last 3 bytes in case a start code straddles the next chunk.
+                if len(self._buf) > 3:
+                    del self._buf[:-3]
+                return
+            if sc_pos > 0:
+                del self._buf[:sc_pos]
+                sc_pos = 0
+
+            next_pos, _ = _find_start_code(self._buf, sc_len)
+            if next_pos < 0:
+                # Last NAL is still incomplete; wait for more bytes unless over max buffer cap.
+                if len(self._buf) > self._max_buffer_bytes:
+                    self._buf.clear()
+                return
+
+            nalu = bytes(self._buf[sc_len:next_pos])
+            del self._buf[:next_pos]
+            if nalu:
+                frame = self._handle_annexb_nalu(nalu)
+                if frame is not None:
+                    yield frame
+
+    def flush(self) -> Iterator[DemuxedFrame]:
+        """Emit any trailing buffered Annex-B access unit at end-of-stream."""
+        if not self._raw_annexb_mode:
+            return
+        sc_pos, sc_len = _find_start_code(self._buf, 0)
+        if sc_pos >= 0 and sc_pos + sc_len < len(self._buf):
+            tail = bytes(self._buf[sc_pos + sc_len :])
+            self._buf.clear()
+            frame = self._handle_annexb_nalu(tail)
+            if frame is not None:
+                yield frame
+        frame = self._emit_au()
+        if frame is not None:
+            yield frame
 
     @staticmethod
     def _unwrap_ms16(ms_part: int, last_ms16: Optional[int], acc_ms: int) -> tuple[int, int]:
@@ -148,6 +347,10 @@ class DHAVDemuxer:
             return
         self._buf.extend(chunk)
 
+        if self._raw_annexb_mode:
+            yield from self._feed_annexb()
+            return
+
         while True:
             if len(self._buf) < 4:
                 return
@@ -159,19 +362,9 @@ class DHAVDemuxer:
 
             if not candidates:
                 # Fallback: if stream starts with Annex-B start code directly
-                if self._raw_annexb_mode or self._buf[:4] == b"\x00\x00\x00\x01" or self._buf[:3] == b"\x00\x00\x01":
+                if self._buf[:4] == b"\x00\x00\x00\x01" or self._buf[:3] == b"\x00\x00\x01":
                     self._raw_annexb_mode = True
-                    data = bytes(self._buf)
-                    self._buf.clear()
-                    nalus = split_annexb_nalus(data)
-                    if not self.codec:
-                        self.codec = detect_codec_from_nalus(nalus)
-                    yield DemuxedFrame(
-                        media_type="video",
-                        codec=self.codec,
-                        is_keyframe=False,
-                        payload=data,
-                    )
+                    yield from self._feed_annexb()
                     return
 
                 # Keep last 3 bytes in case magic straddles chunk boundary
