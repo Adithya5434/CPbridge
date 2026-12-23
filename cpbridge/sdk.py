@@ -23,6 +23,7 @@ import threading
 import time
 from typing import Callable, Dict, List, Optional, Sequence, Tuple, Union
 import uuid
+from xml.sax.saxutils import escape as _xml_escape
 
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms
 try:
@@ -753,7 +754,7 @@ class InstaOnTunnel:
                             wsse_user,
                             app_key,
                             req_id=req_id,
-                            body=f"<body><Dev>{serial_number}</Dev><Client>:0</Client></body>",
+                            body=f"<body><Dev>{_xml_escape(serial_number)}</Dev><Client>:0</Client></body>",
                         ),
                         seq,
                         timeout=min(3.0, max(1.2, deadline - time.monotonic())),
@@ -779,10 +780,10 @@ class InstaOnTunnel:
                 hmac.new(realm_key, (nonce + ts).encode("ascii"), hashlib.sha256).digest()
             ).decode("ascii")
             rc_body = (
-                f"<body><CreateDate>{ts}</CreateDate><DevAuth>{devauth}</DevAuth>"
-                f"<Nonce>{nonce}</Nonce><RandSalt>{randsalt}</RandSalt>"
-                f"<UserName>{username}</UserName><sVersion>1.1.0</sVersion>"
-                f"<agentAddr>{agent_str}</agentAddr></body>"
+                f"<body><CreateDate>{_xml_escape(ts)}</CreateDate><DevAuth>{_xml_escape(devauth)}</DevAuth>"
+                f"<Nonce>{_xml_escape(nonce)}</Nonce><RandSalt>{_xml_escape(randsalt)}</RandSalt>"
+                f"<UserName>{_xml_escape(username)}</UserName><sVersion>1.1.0</sVersion>"
+                f"<agentAddr>{_xml_escape(agent_str)}</agentAddr></body>"
             )
             seq = self._next_cseq()
             rc_pkt = _build_nf_request(
