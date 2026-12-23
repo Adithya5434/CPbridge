@@ -691,10 +691,20 @@ class Camera:
 
     # --- Separate RTSP Controls ---
 
-    def _get_or_start_rtsp_server(self, host: str, port: int, default_path: str) -> RTSPServer:
+    def _get_or_start_rtsp_server(
+        self,
+        host: str,
+        port: int,
+        default_path: str,
+        username: Optional[str] = None,
+        password: Optional[str] = None,
+    ) -> RTSPServer:
         with self._conn_lock:
             for (h, p), srv in self._rtsp_servers.items():
                 if h == host and p == port and srv.is_running:
+                    if password is not None:
+                        srv.username = username
+                        srv.password = password
                     return srv
             srv = RTSPServer(
                 host=host,
@@ -702,6 +712,8 @@ class Camera:
                 path=default_path,
                 target_dar=parse_aspect(self._default_aspect),
                 debug=self.debug,
+                username=username,
+                password=password,
             )
             srv.start(auto_port=True)
             self._rtsp_servers[(host, srv.port)] = srv
@@ -718,6 +730,8 @@ class Camera:
         aspect: Optional[AspectSpec] = None,
         wait: bool = True,
         timeout: float = 15.0,
+        rtsp_user: Optional[str] = None,
+        rtsp_password: Optional[str] = None,
     ) -> Union[str, Dict[int, str]]:
         """Expose one or multiple channels over RTSP on a shared port (returns URL or {ch: url})."""
         channels = [int(c) for c in channel] if isinstance(channel, (list, tuple, set)) else [int(channel)]
@@ -739,7 +753,7 @@ class Camera:
 
             mount = path if (path and not is_multi) else f"/ch{ch}"
             if srv is None:
-                srv = self._get_or_start_rtsp_server(host, port, mount)
+                srv = self._get_or_start_rtsp_server(host, port, mount, username=rtsp_user, password=rtsp_password)
             feed = srv.add_stream(mount, target_dar=st._dar)
             urls[ch] = st.attach_rtsp(srv, feed)
             _dlog(self.debug, "rtsp", f"Mounted ch={ch} -> {urls[ch]}")

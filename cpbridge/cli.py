@@ -61,6 +61,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--rtsp-host", default="127.0.0.1", help="Local RTSP bind address (default: 127.0.0.1)")
     p.add_argument("--rtsp-port", type=int, default=8554, help="Local RTSP server port (default: 8554)")
     p.add_argument("--rtsp-path", default=None, help="Custom mount path for single channel (default: /ch0)")
+    p.add_argument("--rtsp-user", default=None, help="Optional username for local RTSP Basic auth")
+    p.add_argument("--rtsp-password", default=None, help="Optional password to enable local RTSP Basic auth")
     p.add_argument("--duration", type=float, default=0.0, help="Run for N seconds then exit")
     p.add_argument("--timeout", type=float, default=15.0, help="Connect/first-frame timeout in seconds")
     p.add_argument("--json", action="store_true", help="Print JSON output")
@@ -128,6 +130,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                     aspect=args.aspect,
                     wait=True,
                     timeout=args.timeout,
+                    rtsp_user=args.rtsp_user,
+                    rtsp_password=args.rtsp_password,
                 )
             else:
                 cam.start_rtsp(
@@ -138,6 +142,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                     aspect=args.aspect,
                     wait=True,
                     timeout=args.timeout,
+                    rtsp_user=args.rtsp_user,
+                    rtsp_password=args.rtsp_password,
                 )
 
             summary = [

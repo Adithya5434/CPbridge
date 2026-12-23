@@ -12,6 +12,7 @@ Supports:
 from __future__ import annotations
 
 import base64
+import hmac
 import os
 import random
 import re
@@ -404,11 +405,15 @@ class RTSPServer:
         path: str = "/live",
         target_dar: Optional[Tuple[int, int]] = (16, 9),
         debug: bool = False,
+        username: Optional[str] = None,
+        password: Optional[str] = None,
     ) -> None:
         self.host = host
         self.port = port
         self.path = path if path.startswith("/") else "/" + path
         self.debug = bool(debug)
+        self.username = username
+        self.password = password
         self._sock: Optional[socket.socket] = None
         self._running = False
         self._clients: List[_RTSPClientSession] = []
@@ -588,6 +593,24 @@ class RTSPServer:
                 if client in self._clients:
                     self._clients.remove(client)
 
+    def _check_auth(self, headers: Dict[str, str]) -> bool:
+        """Verify HTTP Basic Authorization header when RTSP auth is configured."""
+        if not self.password:
+            return True
+        auth = headers.get("authorization", "")
+        if not auth.lower().startswith("basic "):
+            return False
+        token = auth[6:].strip()
+        try:
+            decoded = base64.b64decode(token).decode("utf-8")
+        except Exception:
+            return False
+        if ":" not in decoded:
+            return False
+        user, pwd = decoded.split(":", 1)
+        expected_user = self.username if self.username is not None else "admin"
+        return hmac.compare_digest(user, expected_user) and hmac.compare_digest(pwd, self.password)
+
     def _dispatch_rtsp(self, client: _RTSPClientSession, req_raw: str) -> None:
         lines = req_raw.split("\r\n")
         if not lines:
@@ -613,7 +636,14 @@ class RTSPServer:
 
         if method == "OPTIONS":
             send_resp("200 OK", ["Public: OPTIONS, DESCRIBE, SETUP, PLAY, GET_PARAMETER, TEARDOWN"])
-        elif method == "DESCRIBE":
+            return
+
+        if not self._check_auth(headers):
+            _dlog(self.debug, "rtsp", f"Unauthorized {method} {req_url} from {client.addr[0]}:{client.addr[1]}")
+            send_resp("401 Unauthorized", ['WWW-Authenticate: Basic realm="CPbridge"'])
+            return
+
+        if method == "DESCRIBE":
             feed = self.get_stream(req_url)
             if feed is None:
                 send_resp("404 Stream Not Found", [])

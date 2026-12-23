@@ -35,6 +35,8 @@ Run via `cpbridge [flags]` or `python -m cpbridge [flags]`.
 | `--rtsp-host` | `127.0.0.1` | Local bind address (`0.0.0.0` for LAN access) |
 | `--rtsp-port` | `8554` | Local RTSP server listening port |
 | `--rtsp-path` | `/ch0` | Custom mount path for single-channel streams |
+| `--rtsp-user` | `admin` | Optional username for local RTSP Basic auth |
+| `--rtsp-password` | - | Optional password to enable local RTSP Basic auth |
 | `--duration` | unlimited | Auto-stop after `N` seconds |
 | `--timeout` | `15.0` | Connection / first-frame timeout in seconds |
 | `--json` | `False` | Print structured JSON output |
@@ -133,6 +135,8 @@ from cpbridge.client import build_rtsp_url
 | `aspect` | `None` | Target display aspect ratio (`"16:9"`, `"4:3"`, `"native"`), overriding `Camera` default. |
 | `wait` | `True` | Wait until at least one frame arrives before returning the RTSP URL(s). |
 | `timeout` | `15.0` | Wait timeout in seconds when `wait=True`. |
+| `rtsp_user` | `None` | Optional username for local RTSP Basic auth (defaults to `"admin"` when `rtsp_password` is set). |
+| `rtsp_password` | `None` | Optional password to require HTTP Basic auth on the local RTSP server. |
 
 ### `build_rtsp_url(...)`
 
