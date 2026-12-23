@@ -28,6 +28,7 @@ Packet layout verified against streamparser.dll in KVMS Pro Lite:
 from __future__ import annotations
 
 import struct
+import time
 from dataclasses import dataclass
 from typing import Iterator, List, Optional, Tuple
 
@@ -213,8 +214,10 @@ class DHAVDemuxer:
         self._au_has_vcl: bool = False
         self._au_is_keyframe: bool = False
         self._last_video_ms16: Optional[int] = None
+        self._last_video_wall: Optional[float] = None
         self._video_ts_ms: int = 1
         self._last_audio_ms16: Optional[int] = None
+        self._last_audio_wall: Optional[float] = None
         self._audio_ts_ms: int = 1
 
     def _emit_au(self) -> Optional[DemuxedFrame]:
@@ -334,13 +337,24 @@ class DHAVDemuxer:
             yield frame
 
     @staticmethod
-    def _unwrap_ms16(ms_part: int, last_ms16: Optional[int], acc_ms: int) -> tuple[int, int]:
+    def _unwrap_ms16(
+        ms_part: int,
+        last_ms16: Optional[int],
+        acc_ms: int,
+        elapsed_ms: Optional[float] = None,
+    ) -> tuple[int, int]:
         if last_ms16 is None:
             return ms_part, acc_ms
         delta = (ms_part - last_ms16) & 0xFFFF
         if delta < 0x8000:
             return ms_part, acc_ms + delta
-        return last_ms16, acc_ms
+        back_ms = 0x10000 - delta
+        # Small backward jitter (<=5s): keep clock monotonic without stalling on future frames.
+        if back_ms <= 5000 and (elapsed_ms is None or elapsed_ms < 5000.0):
+            return last_ms16, acc_ms
+        # Long stall (>=32.7s rollover) or reconnect clock reset: re-anchor instead of freezing.
+        step_ms = max(1, int(elapsed_ms)) if elapsed_ms is not None else delta
+        return ms_part, acc_ms + step_ms
 
     def feed(self, chunk: bytes) -> Iterator[DemuxedFrame]:
         if not chunk:
@@ -423,9 +437,12 @@ class DHAVDemuxer:
             # DHAV bytes [16:20] encode packed calendar datetime (sec rolls 59->64);
             # bytes [20:22] carry the continuous 16-bit millisecond clock (mod 65536).
             if frame_type in VIDEO_FRAME_TYPES:
+                now = time.monotonic()
+                elapsed_ms = (now - self._last_video_wall) * 1000.0 if self._last_video_wall is not None else None
                 self._last_video_ms16, self._video_ts_ms = self._unwrap_ms16(
-                    ms_part, self._last_video_ms16, self._video_ts_ms
+                    ms_part, self._last_video_ms16, self._video_ts_ms, elapsed_ms=elapsed_ms
                 )
+                self._last_video_wall = now
                 ts_ms = self._video_ts_ms
                 if not self.codec:
                     nalus = split_annexb_nalus(payload)
@@ -441,9 +458,12 @@ class DHAVDemuxer:
                     timestamp_ms=ts_ms,
                 )
             elif frame_type == AUDIO_FRAME_TYPE:
+                now = time.monotonic()
+                elapsed_ms = (now - self._last_audio_wall) * 1000.0 if self._last_audio_wall is not None else None
                 self._last_audio_ms16, self._audio_ts_ms = self._unwrap_ms16(
-                    ms_part, self._last_audio_ms16, self._audio_ts_ms
+                    ms_part, self._last_audio_ms16, self._audio_ts_ms, elapsed_ms=elapsed_ms
                 )
+                self._last_audio_wall = now
                 yield DemuxedFrame(
                     media_type="audio",
                     codec=None,
