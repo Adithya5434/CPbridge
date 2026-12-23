@@ -6,3 +6,5 @@ dist/
 build/
 .dist/
 *.log
+tests/
+.pytest_cache/

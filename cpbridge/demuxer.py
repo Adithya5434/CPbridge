@@ -369,18 +369,19 @@ class DHAVDemuxer:
             if len(self._buf) < 4:
                 return
 
+            # If stream starts directly with an Annex-B start code, enter raw Annex-B mode
+            # before scanning for DHAV/CPAV magic (which could appear inside video payload bytes).
+            if self._buf[:4] == b"\x00\x00\x00\x01" or self._buf[:3] == b"\x00\x00\x01":
+                self._raw_annexb_mode = True
+                yield from self._feed_annexb()
+                return
+
             # Locate DHAV or CPAV header
             idx_dhav = self._buf.find(DHAV_MAGIC)
             idx_cpav = self._buf.find(CPAV_MAGIC)
             candidates = [i for i in (idx_dhav, idx_cpav) if i >= 0]
 
             if not candidates:
-                # Fallback: if stream starts with Annex-B start code directly
-                if self._buf[:4] == b"\x00\x00\x00\x01" or self._buf[:3] == b"\x00\x00\x01":
-                    self._raw_annexb_mode = True
-                    yield from self._feed_annexb()
-                    return
-
                 # Keep last 3 bytes in case magic straddles chunk boundary
                 if len(self._buf) > 3:
                     del self._buf[:-3]
