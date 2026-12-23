@@ -282,7 +282,7 @@ class DHAVDemuxer:
             is_aud = ntype == 35
             is_prefix = ntype in (32, 33, 34, 39)
             is_vcl = 0 <= ntype <= 31
-            is_key = ntype in (19, 20, 21)
+            is_key = ntype in (16, 17, 18, 19, 20, 21)
             is_new_pic = is_vcl and _is_first_slice_hevc(nalu)
 
         if self._au_has_vcl and (is_aud or is_prefix or is_new_pic):
