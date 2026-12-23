@@ -464,6 +464,10 @@ class RTSPServer:
     def is_running(self) -> bool:
         return self._running
 
+    @property
+    def auth_enabled(self) -> bool:
+        return bool(self.password)
+
     def start(self, auto_port: bool = False) -> None:
         if self._running:
             return

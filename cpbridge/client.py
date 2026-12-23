@@ -699,12 +699,19 @@ class Camera:
         username: Optional[str] = None,
         password: Optional[str] = None,
     ) -> RTSPServer:
+        req_user = (username if username is not None else "admin") if password else None
+        req_pass = password if password else None
         with self._conn_lock:
             for (h, p), srv in self._rtsp_servers.items():
                 if h == host and p == port and srv.is_running:
-                    if password is not None:
-                        srv.username = username
-                        srv.password = password
+                    srv_user = (srv.username if srv.username is not None else "admin") if srv.password else None
+                    srv_pass = srv.password if srv.password else None
+                    if (srv_user, srv_pass) != (req_user, req_pass):
+                        raise ValueError(
+                            f"RTSP server on {host}:{port} is already running with different "
+                            "authentication settings. Use matching rtsp_user/rtsp_password "
+                            "or choose a different port."
+                        )
                     return srv
             srv = RTSPServer(
                 host=host,
@@ -712,8 +719,8 @@ class Camera:
                 path=default_path,
                 target_dar=parse_aspect(self._default_aspect),
                 debug=self.debug,
-                username=username,
-                password=password,
+                username=req_user,
+                password=req_pass,
             )
             srv.start(auto_port=True)
             self._rtsp_servers[(host, srv.port)] = srv
