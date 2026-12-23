@@ -8,8 +8,11 @@ their SPS VUI Extended_SAR metadata with zero transcoding overhead.
 
 from __future__ import annotations
 
+import logging
 import math
 from typing import Dict, Optional, Tuple
+
+logger = logging.getLogger(__name__)
 
 
 class _BitReader:
@@ -147,8 +150,10 @@ def _skip_hevc_st_rps(r: _BitReader, num_st_rps: int) -> None:
     for idx in range(num_st_rps):
         inter = r.read_bit() if idx != 0 else 0
         if inter:
-            delta_idx = r.read_ue() + 1 if idx == num_st_rps else 1
-            ref_idx = idx - delta_idx
+            # Per ITU-T H.265 §7.3.7, delta_idx_minus1 is only coded when
+            # stRpsIdx == num_short_term_ref_pic_sets (in a slice header).
+            # Inside the SPS loop (idx < num_st_rps), RefRpsIdx is always idx - 1.
+            ref_idx = idx - 1
             r.read_bit()  # delta_rps_sign
             r.read_ue()   # abs_delta_rps_minus1
             cnt = 0
@@ -353,7 +358,8 @@ class SPSAspectPatcher:
                 patched = patch_h264_sps_sar(sps_nal, self.target_dar)
             else:
                 patched = sps_nal
-        except Exception:
+        except Exception as exc:
+            logger.warning("Failed to patch %s SPS SAR (%s); using original SPS", codec, exc)
             patched = sps_nal
         self._cache[key] = patched
         return patched
